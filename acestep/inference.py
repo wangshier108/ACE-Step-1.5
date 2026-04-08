@@ -675,160 +675,41 @@ def generate_music(
                 error=result.get("error"),
             )
 
-        # Extract results from dit_handler.generate_music dict
+        # [PROFILING] Skip all post-VAE-decode processing (normalization, fade,
+        # UUID generation, audio saving, extra_outputs merging) to isolate
+        # pure model inference time. Pass through dit_handler results directly.
         dit_audios = result.get("audios", [])
         status_message = result.get("status_message", "")
         dit_extra_outputs = result.get("extra_outputs", {})
 
-        # Use the seed list already prepared above (from config.seed or params.seed fallback)
-        # actual_seed_list was computed earlier using dit_handler.prepare_seeds
-        seed_list = actual_seed_list
-
-        # Get base params dictionary
-        base_params_dict = params.to_dict()
-
-        # Save audio files using AudioSaver (format from config)
-        audio_format = str(config.audio_format).strip().lower() if config.audio_format else "flac"
-        audio_saver = AudioSaver(default_format=audio_format)
-
-        # Use handler's temp_dir for saving files
-        if save_dir is not None:
-            os.makedirs(save_dir, exist_ok=True)
-
-        # Build audios list for GenerationResult with params and save files
-        # Audio saving and UUID generation handled here, outside of handler
+        # Build minimal audios list — no normalization, fade, UUID, or IO
         audios = []
-        for idx, dit_audio in enumerate(dit_audios):
-            # Create a copy of params dict for this audio
-            audio_params = base_params_dict.copy()
+        for dit_audio in dit_audios:
+            audios.append({
+                "path": "",
+                "tensor": dit_audio.get("tensor"),
+                "key": "",
+                "sample_rate": dit_audio.get("sample_rate", 48000),
+                "params": {},
+            })
 
-            # Update audio-specific values
-            audio_params["seed"] = seed_list[idx] if idx < len(seed_list) else None
-
-            # Add LM-generated audio codes (only if non-empty, to preserve
-            # user-provided codes when LM was used only for CoT metas)
-            if lm_generated_audio_codes_list and idx < len(lm_generated_audio_codes_list):
-                lm_code = lm_generated_audio_codes_list[idx]
-                if lm_code and str(lm_code).strip():
-                    audio_params["audio_codes"] = lm_code
-
-            # Add LoRA state to params for UUID generation (ensures different UUIDs when only LoRA state changes)
-            audio_params["lora_loaded"] = dit_handler.lora_loaded
-            audio_params["use_lora"] = dit_handler.use_lora
-            audio_params["lora_scale"] = dit_handler.lora_scale
-            audio_params["lora_weights_hash"] = get_lora_weights_hash(dit_handler)
-            audio_params["audio_format"] = audio_format
-            if audio_format == "mp3":
-                audio_params["mp3_bitrate"] = getattr(config, "mp3_bitrate", "128k")
-                audio_params["mp3_sample_rate"] = getattr(config, "mp3_sample_rate", 48000)
-
-            # Get audio tensor and metadata
-            audio_tensor = dit_audio.get("tensor")
-            sample_rate = dit_audio.get("sample_rate", 48000)
-
-            # --- NORMALIZATION & LOGGING ---
-            if params.enable_normalization and params.normalization_db <= 0.0:
-                 try:
-                     peak_before = torch.max(torch.abs(audio_tensor)).item()
-                     logger.info(f"[Normalization] Audio {idx} BEFORE: Peak={peak_before:.4f}, Target={params.normalization_db}dB")
-                     
-                     audio_tensor = normalize_audio(audio_tensor, params.normalization_db)
-                     
-                     peak_after = torch.max(torch.abs(audio_tensor)).item()
-                     logger.info(f"[Normalization] Audio {idx} AFTER: Peak={peak_after:.4f}")
-                     
-                     # Update the tensor in the dict so downstream uses the normalized version ??
-                     # Actually we use audio_tensor variable below, so it's fine.
-                 except Exception as e:
-                     logger.error(f"Normalization failed: {e}")
-            # -------------------------------
-
-            # --- FADE IN / FADE OUT ---
-            if params.fade_in_duration > 0.0 or params.fade_out_duration > 0.0:
-                try:
-                    fade_in_samples = round(params.fade_in_duration * sample_rate)
-                    fade_out_samples = round(params.fade_out_duration * sample_rate)
-                    audio_tensor = apply_fade(audio_tensor, fade_in_samples, fade_out_samples)
-                    logger.info(
-                        f"[Fade] Audio {idx}: fade_in={params.fade_in_duration:.2f}s "
-                        f"({fade_in_samples} samples), fade_out={params.fade_out_duration:.2f}s "
-                        f"({fade_out_samples} samples)"
-                    )
-                except Exception as e:
-                    logger.error(f"Fade application failed: {e}")
-            # --------------------------
-
-            # Generate UUID for this audio (moved from handler)
-            batch_seed = seed_list[idx] if idx < len(seed_list) else seed_list[0] if seed_list else -1
-
-            audio_code_str = lm_generated_audio_codes_list[idx] if (
-                lm_generated_audio_codes_list and idx < len(lm_generated_audio_codes_list)) else audio_code_string_to_use
-            if isinstance(audio_code_str, list):
-                audio_code_str = audio_code_str[idx] if idx < len(audio_code_str) else ""
-
-            audio_key = generate_uuid_from_params(audio_params)
-
-            # Save audio file (handled outside handler)
-            audio_path = None
-            if audio_tensor is not None and save_dir is not None:
-
-                try:
-                    # Handle wav32 special case for extension
-                    file_ext = "wav" if audio_format == "wav32" else audio_format
-                    audio_file = os.path.join(save_dir, f"{audio_key}.{file_ext}")
-                    audio_path = audio_saver.save_audio(audio_tensor,
-                                                        audio_file,
-                                                        sample_rate=sample_rate,
-                                                        format=audio_format,
-                                                        channels_first=True,
-                                                        mp3_bitrate=getattr(config, "mp3_bitrate", "128k"),
-                                                        mp3_sample_rate=getattr(config, "mp3_sample_rate", 48000))
-                except Exception as e:
-                    logger.error(f"[generate_music] Failed to save audio file: {e}")
-                    audio_path = ""  # Fallback to empty path
-
-            audio_dict = {
-                "path": audio_path or "",  # File path (saved here, not in handler)
-                "tensor": audio_tensor,  # Audio tensor [channels, samples], CPU, float32
-                "key": audio_key,
-                "sample_rate": sample_rate,
-                "params": audio_params,
-            }
-
-            audios.append(audio_dict)
-
-        # Merge extra_outputs: include dit_extra_outputs (latents, masks) and add LM metadata
+        # Preserve time_costs for profiling readout
         extra_outputs = dit_extra_outputs.copy()
         extra_outputs["lm_metadata"] = lm_generated_metadata
-
-        # Merge time_costs from both LM and DiT into a unified dictionary
         unified_time_costs = {}
-
-        # Add LM time costs (if LM was used)
         if use_lm and lm_total_time_costs:
             for key, value in lm_total_time_costs.items():
                 unified_time_costs[f"lm_{key}"] = value
-
-        # Add DiT time costs (if available)
         dit_time_costs = dit_extra_outputs.get("time_costs", {})
         if dit_time_costs:
             for key, value in dit_time_costs.items():
                 unified_time_costs[f"dit_{key}"] = value
-
-        # Calculate total pipeline time
         if unified_time_costs:
             lm_total = unified_time_costs.get("lm_total_time", 0.0)
             dit_total = unified_time_costs.get("dit_total_time_cost", 0.0)
             unified_time_costs["pipeline_total_time"] = lm_total + dit_total
-
-        # Update extra_outputs with unified time_costs
         extra_outputs["time_costs"] = unified_time_costs
 
-        if lm_status:
-            status_message = "\n".join(lm_status) + "\n" + status_message
-        else:
-            status_message = status_message
-        # Create and return GenerationResult
         return GenerationResult(
             audios=audios,
             status_message=status_message,

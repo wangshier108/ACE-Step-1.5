@@ -52,6 +52,8 @@ class VaeDecodeMixin:
             chunk_size = self._get_auto_decode_chunk_size()
         if offload_wav_to_cpu is None:
             offload_wav_to_cpu = self._should_offload_wav_to_cpu()
+        
+        offload_wav_to_cpu = False
 
         logger.info(
             f"[tiled_decode] chunk_size={chunk_size}, offload_wav_to_cpu={offload_wav_to_cpu}, "

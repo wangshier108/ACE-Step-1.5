@@ -128,7 +128,9 @@ class GenerateMusicDecodeMixin:
         start_time = time.time()
         with torch.inference_mode():
             with self._load_model_context("vae"):
-                pred_latents_cpu = pred_latents.detach().cpu()
+                # [PROFILING] Skip DtoH copy of latents — not needed for inference
+                # pred_latents_cpu = pred_latents.detach().cpu()
+                pred_latents_cpu = None
                 pred_latents_for_decode = pred_latents.transpose(1, 2).contiguous().to(self.vae.dtype)
                 del pred_latents
                 self._empty_cache()
@@ -170,7 +172,9 @@ class GenerateMusicDecodeMixin:
                 try:
                     if use_tiled_decode:
                         logger.info("[generate_music] Using tiled VAE decode to reduce VRAM usage...")
+                        # torch.cuda.nvtx.range_push("tiled_decode")
                         pred_wavs = self.tiled_decode(pred_latents_for_decode)
+                        # torch.cuda.nvtx.range_pop()
                     elif using_mlx_vae:
                         try:
                             pred_wavs = self._mlx_vae_decode(pred_latents_for_decode)
@@ -182,7 +186,9 @@ class GenerateMusicDecodeMixin:
                             pred_wavs = decoder_output.sample
                             del decoder_output
                     else:
+                        # torch.cuda.nvtx.range_push("vae_decode")
                         decoder_output = self.vae.decode(pred_latents_for_decode)
+                        # torch.cuda.nvtx.range_pop()
                         pred_wavs = decoder_output.sample
                         del decoder_output
                 finally:

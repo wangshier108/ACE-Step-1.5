@@ -52,7 +52,8 @@ class InitServiceLoaderComponentsMixin:
 
         if compile_model:
             self._ensure_len_for_compile(self.vae, "vae")
-            self.vae = torch.compile(self.vae)
+            # self.vae = torch.compile(self.vae)
+            self.vae.decoder =torch.compile(self.vae.decoder, mode="max-autotune-no-cudagraphs")
 
         return vae_checkpoint_path
 

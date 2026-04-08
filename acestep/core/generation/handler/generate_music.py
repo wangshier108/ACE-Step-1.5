@@ -209,7 +209,7 @@ class GenerateMusicMixin:
         sampler_mode: str = "euler",
         velocity_norm_threshold: float = 0.0,
         velocity_ema_factor: float = 0.0,
-        use_tiled_decode: bool = True,
+        use_tiled_decode: bool = False,
         timesteps: Optional[List[float]] = None,
         latent_shift: float = 0.0,
         latent_rescale: float = 1.0,
@@ -339,7 +339,7 @@ class GenerateMusicMixin:
             injection_ratio, resolved_cf_frames, resolved_wav_cf = (
                 _resolve_repaint_config(repaint_mode, repaint_strength)
             )
-
+            #torch.cuda.nvtx.range_push("Dit Inference")
             service_run = self._run_generate_music_service_with_progress(
                 progress=progress,
                 actual_batch_size=actual_batch_size,
@@ -363,9 +363,11 @@ class GenerateMusicMixin:
                 repaint_crossfade_frames=resolved_cf_frames,
                 repaint_injection_ratio=injection_ratio,
             )
+            #torch.cuda.nvtx.range_pop()
             outputs = service_run["outputs"]
             infer_steps_for_progress = service_run["infer_steps_for_progress"]
 
+            # torch.cuda.nvtx.range_push("_prepare_generate_music_decode_state")
             pred_latents, time_costs = self._prepare_generate_music_decode_state(
                 outputs=outputs,
                 infer_steps_for_progress=infer_steps_for_progress,
@@ -374,12 +376,15 @@ class GenerateMusicMixin:
                 latent_shift=latent_shift,
                 latent_rescale=latent_rescale,
             )
+            # torch.cuda.nvtx.range_pop()
+            # torch.cuda.nvtx.range_push("_decode_generate_music_pred_latents")
             pred_wavs, pred_latents_cpu, time_costs = self._decode_generate_music_pred_latents(
                 pred_latents=pred_latents,
                 progress=progress,
                 use_tiled_decode=use_tiled_decode,
                 time_costs=time_costs,
             )
+            # torch.cuda.nvtx.range_pop()
             repainting_start_batch = service_inputs.get("repainting_start_batch")
             repainting_end_batch = service_inputs.get("repainting_end_batch")
             do_wav_splice = (

@@ -510,12 +510,49 @@ def run_profile_mode(dit_handler, llm_handler, args, timer: PreciseTimer):
     timer.sync()
     total_start = time.perf_counter()
 
+    torch_prof = None
+    if args.torch_profile:
+        activities = [torch.profiler.ProfilerActivity.CPU]
+        if hasattr(torch, "xpu") and torch.xpu.is_available():
+            activities.append(torch.profiler.ProfilerActivity.XPU)
+        elif torch.cuda.is_available():
+            activities.append(torch.profiler.ProfilerActivity.CUDA)
+        torch_prof = torch.profiler.profile(
+            activities=activities,
+            record_shapes=False,
+            with_stack=True,
+            profile_memory=False,
+        )
+        torch_prof.__enter__()
+
     result = generate_music(
         dit_handler, llm_handler, params, config, save_dir=save_dir
     )
 
+    if torch_prof is not None:
+        torch_prof.__exit__(None, None, None)
+
     timer.sync()
     total_wall_time = time.perf_counter() - total_start
+
+    if torch_prof is not None:
+        print("\n" + "=" * 100)
+        print("TORCH PROFILER RESULTS (top 30 ops by CPU time)")
+        print("=" * 100)
+        sort_key = "self_cpu_time_total"
+        if hasattr(torch, "xpu") and torch.xpu.is_available():
+            sort_key = "self_xpu_time_total"
+        elif torch.cuda.is_available():
+            sort_key = "self_cuda_time_total"
+        print(
+            torch_prof.key_averages().table(
+                sort_by=sort_key, row_limit=30
+            )
+        )
+        trace_path = args.torch_profile_output
+        torch_prof.export_chrome_trace(trace_path)
+        print(f"\n  Chrome trace saved to: {trace_path}")
+        print("  Open in chrome://tracing or https://ui.perfetto.dev")
 
     if args.detailed and prof:
         prof.disable()
@@ -530,7 +567,7 @@ def run_profile_mode(dit_handler, llm_handler, args, timer: PreciseTimer):
     print_time_costs_breakdown(time_costs, total_wall_time)
 
     # Cleanup temp dir
-    _cleanup_dir(save_dir)
+    # _cleanup_dir(save_dir)
 
     return result, total_wall_time
 
@@ -2022,6 +2059,18 @@ Examples:
         "--llm-debug",
         action="store_true",
         help="Enable deep LLM debugging (token count, throughput)",
+    )
+
+    parser.add_argument(
+        "--torch-profile",
+        action="store_true",
+        help="Enable torch.profiler for detailed op-level profiling",
+    )
+    parser.add_argument(
+        "--torch-profile-output",
+        type=str,
+        default="acestep_torch_profile_trace.json",
+        help="Output path for torch.profiler Chrome trace (default: acestep_torch_profile_trace.json)",
     )
 
     # Benchmark options

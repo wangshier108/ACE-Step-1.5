@@ -176,7 +176,8 @@ class InitServiceLoaderMixin(InitServiceLoaderComponentsMixin):
                     model_checkpoint_path,
                     trust_remote_code=True,
                     attn_implementation=candidate,
-                    dtype=self.dtype,
+                    # dtype=self.dtype,
+                    torch_dtype=self.dtype,
                 )
                 attn_implementation = candidate
                 break
@@ -206,6 +207,7 @@ class InitServiceLoaderMixin(InitServiceLoaderComponentsMixin):
         if compile_model:
             self._ensure_len_for_compile(self.model, "model")
             self.model = torch.compile(self.model)
+            # self.model.decoder = torch.compile(self.model.decoder, mode="max-autotune-no-cudagraphs")
         self._apply_dit_quantization(quantization)
 
         silence_latent_path = os.path.join(model_checkpoint_path, "silence_latent.pt")
